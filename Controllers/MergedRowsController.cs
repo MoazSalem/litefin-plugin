@@ -80,6 +80,7 @@ public class MergedRowsController : ControllerBase
     /// <param name="fields">Optional. Specify additional fields of information to return in the output.</param>
     /// <param name="nextUpDateCutoff">Optional. Starting cutoff date of shows to show in Next Up section.</param>
     /// <param name="watchedThreshold">Optional. Mark as watched completion threshold percentage (1-100). If omitted or invalid, the server's MaxResumePct is used.</param>
+    /// <param name="enableRewatching">Optional. If true, includes already-watched episodes in the Next Up query and output.</param>
     /// <response code="200">Returns the merged list of base item DTOs.</response>
     /// <response code="404">If the user is not found on the server.</response>
     /// <returns>A merged query result list of BaseItemDto.</returns>
@@ -91,7 +92,8 @@ public class MergedRowsController : ControllerBase
         [FromQuery] int? limit,
         [FromQuery] string? fields,
         [FromQuery] DateTime? nextUpDateCutoff,
-        [FromQuery] int? watchedThreshold)
+        [FromQuery] int? watchedThreshold,
+        [FromQuery] bool? enableRewatching)
     {
         // Log query details for debugging performance
         this.logger.LogInformation("Processing GetContinueAndNextUp API request for user: {UserId}", userId);
@@ -176,13 +178,14 @@ public class MergedRowsController : ControllerBase
         // Query the next up series episodes (Next Up list) using series manager.
         // In Next Up, we set EnableResumable = false so episodes already in progress
         // are handled strictly by the Continue Watching query and not duplicated or shown prematurely.
-        this.logger.LogDebug("Querying NextUp items from TVSeriesManager.");
+        var includeRewatching = enableRewatching.GetValueOrDefault(false);
+        this.logger.LogDebug("Querying NextUp items from TVSeriesManager (EnableRewatching={EnableRewatching}).", includeRewatching);
         var nextUpQuery = new NextUpQuery
         {
             User = user,
             Limit = rowLimit,
             EnableResumable = false,
-            EnableRewatching = false,
+            EnableRewatching = includeRewatching,
             NextUpDateCutoff = nextUpDateCutoff ?? DateTime.MinValue,
         };
 
@@ -258,8 +261,8 @@ public class MergedRowsController : ControllerBase
                 // Query user playback metadata for this next up episode
                 var userData = this.userDataManager.GetUserData(user, item);
 
-                // Exclude next-up items that are already marked played
-                if (userData?.Played == true)
+                // Exclude next-up items that are already marked played unless rewatching is enabled
+                if (!includeRewatching && userData?.Played == true)
                 {
                     continue;
                 }
