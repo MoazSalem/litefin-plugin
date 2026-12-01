@@ -9,6 +9,14 @@
     "imageUrl": "https://raw.githubusercontent.com/MoazSalem/litefin-plugin/release/icon.png",
     "versions": [
       {
+        "version": "1.12.0.14",
+        "changelog": "Release 1.12.0.14",
+        "targetAbi": "12.0.0.0",
+        "sourceUrl": "https://github.com/MoazSalem/litefin-plugin/releases/download/v1.12.0.14/Litefin.Plugin_1.12.0.14.zip",
+        "checksum": "0de45970fc9d72984fa8bd4f8cbb9eb2",
+        "timestamp": "2026-12-01T11:08:35Z"
+      },
+      {
         "version": "1.12.0.13",
         "changelog": "Release 1.12.0.13",
         "targetAbi": "12.0.0.0",
