@@ -2176,11 +2176,23 @@ public class SeerrController : ControllerBase
     }
 
     /// <summary>
+    /// Checks whether the client explicitly requested to ignore Litefin's app language
+    /// so Seerr falls back to its own server and user language settings.
+    /// </summary>
+    /// <returns><c>true</c> when app-language localization should be bypassed; otherwise <c>false</c>.</returns>
+    private bool ShouldIgnoreAppLanguage()
+    {
+        return this.Request?.Query.TryGetValue("ignoreAppLanguage", out var queryVal) == true
+            && string.Equals(queryVal.ToString(), "true", StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>
     /// Resolves the effective language tag to request from Seerr/TMDB.
-    /// Prefers an explicit query parameter, falling back to the client's Accept-Language header.
+    /// Prefers an explicit query parameter, falling back to the client's Accept-Language header
+    /// unless the client opted out via ignoreAppLanguage=true.
     /// </summary>
     /// <param name="explicitLanguage">The explicit language parameter from query string.</param>
-    /// <returns>A normalized language string (e.g. "de", "pt-BR", "es"), or null if unspecified.</returns>
+    /// <returns>A normalized language string (e.g. "de", "pt-BR", "es"), or null if unspecified or ignored.</returns>
     private string? ResolveEffectiveLanguage(string? explicitLanguage)
     {
         // 1. If explicit query parameter is provided, sanitize and return it
@@ -2189,7 +2201,13 @@ public class SeerrController : ControllerBase
             return explicitLanguage.Trim();
         }
 
-        // 2. Fall back to client's Accept-Language HTTP header
+        // 2. Respect client opt-out so bilingual users can rely on Seerr's own language settings
+        if (this.ShouldIgnoreAppLanguage())
+        {
+            return null;
+        }
+
+        // 3. Fall back to client's Accept-Language HTTP header
         if (this.Request?.Headers.TryGetValue("Accept-Language", out var rawAcceptLanguage) == true
             && !string.IsNullOrWhiteSpace(rawAcceptLanguage))
         {
@@ -2475,8 +2493,10 @@ public class SeerrController : ControllerBase
                 req.Headers.Add("X-Api-User", seerrUserId.Value.ToString(CultureInfo.InvariantCulture));
             }
 
-            // Forward incoming client Accept-Language header to ensure upstream localization
-            if (this.Request?.Headers.TryGetValue("Accept-Language", out var acceptLanguage) == true
+            // Forward incoming client Accept-Language header to ensure upstream localization,
+            // unless the client opted out to use Seerr's own language configuration
+            if (!this.ShouldIgnoreAppLanguage()
+                && this.Request?.Headers.TryGetValue("Accept-Language", out var acceptLanguage) == true
                 && !string.IsNullOrWhiteSpace(acceptLanguage))
             {
                 req.Headers.TryAddWithoutValidation("Accept-Language", (string?)acceptLanguage);
