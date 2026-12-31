@@ -11,6 +11,7 @@ namespace Litefin.Plugin.Controllers;
 using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.Collections.ObjectModel;
 using System.Globalization;
 using System.Linq;
 using System.Net;
@@ -114,7 +115,7 @@ public class SeerrController : ControllerBase
         try
         {
             using var response = await this.SendAsync(HttpMethod.Get, "/auth/me", null, cancellationToken).ConfigureAwait(false);
-            return this.Ok(new { configured = true, available = response.IsSuccessStatusCode, imageProxy = true });
+            return this.Ok(new { configured = true, available = IsSeerrJsonResponse(response), imageProxy = true });
         }
         catch (HttpRequestException ex)
         {
@@ -152,6 +153,8 @@ public class SeerrController : ControllerBase
 
         var hasApiKey = !string.IsNullOrWhiteSpace(request.SeerrApiKey);
 
+        var customHeaders = GetCustomHeaders(baseUrl, request.SeerrCustomHeaders);
+
         try
         {
             // If an API key is present, verify full authentication against Seerr /auth/me
@@ -164,25 +167,31 @@ public class SeerrController : ControllerBase
                     null,
                     baseUrl,
                     apiKey,
-                    cancellationToken).ConfigureAwait(false);
+                    cancellationToken,
+                    customHeaders: customHeaders).ConfigureAwait(false);
 
                 // Successfully verified both reachability and API key authentication
-                if (response.IsSuccessStatusCode)
+                if (IsSeerrJsonResponse(response))
                 {
                     return this.Ok(new { available = true, authenticated = true, message = "Connected and authenticated successfully." });
+                }
+
+                if (response.IsSuccessStatusCode)
+                {
+                    return this.Ok(new { available = false, authenticated = false, message = "Expected JSON from Seerr. Check the server URL and reverse proxy settings." });
                 }
 
                 // Handle authorization rejection specifically
                 if ((int)response.StatusCode == 401 || (int)response.StatusCode == 403)
                 {
-                    return this.Ok(new { available = false, authenticated = false, message = "Seerr reached, but the API key was rejected." });
+                    return this.Ok(new { available = false, authenticated = false, message = "Seerr or its reverse proxy rejected authentication. Check the API key and custom headers." });
                 }
 
                 return this.Ok(new { available = false, authenticated = false, message = $"Seerr responded with HTTP {(int)response.StatusCode}." });
             }
 
             // If no API key was supplied, verify server reachability via public /api/v1/status
-            using var client = this.httpClientFactory.CreateClient();
+            using var client = this.CreateSeerrClient(customHeaders);
             using var httpRequest = new HttpRequestMessage(HttpMethod.Get, $"{baseUrl}/api/v1/status");
             httpRequest.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue(MediaTypeNames.Application.Json));
 
@@ -190,8 +199,8 @@ public class SeerrController : ControllerBase
             using var timeoutSource = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             timeoutSource.CancelAfter(TimeSpan.FromSeconds(10));
 
-            using var pingResponse = await client.SendAsync(httpRequest, timeoutSource.Token).ConfigureAwait(false);
-            if (pingResponse.IsSuccessStatusCode)
+            using var pingResponse = await SendSeerrRequestAsync(client, httpRequest, customHeaders, timeoutSource.Token).ConfigureAwait(false);
+            if (IsSeerrJsonResponse(pingResponse))
             {
                 return this.Ok(new
                 {
@@ -205,7 +214,9 @@ public class SeerrController : ControllerBase
             {
                 available = false,
                 authenticated = false,
-                message = $"Seerr server returned HTTP {(int)pingResponse.StatusCode} ({pingResponse.ReasonPhrase}).",
+                message = pingResponse.IsSuccessStatusCode
+                    ? "Expected JSON from Seerr. Check the server URL and reverse proxy settings."
+                    : $"Seerr server returned HTTP {(int)pingResponse.StatusCode} ({pingResponse.ReasonPhrase}).",
             });
         }
         catch (HttpRequestException ex)
@@ -242,10 +253,12 @@ public class SeerrController : ControllerBase
             return this.BadRequest(new { reachable = false, message = "A valid Seerr URL is required." });
         }
 
+        var customHeaders = GetCustomHeaders(baseUrl, request.SeerrCustomHeaders);
+
         try
         {
             // Contact Seerr's public unauthenticated status endpoint
-            using var client = this.httpClientFactory.CreateClient();
+            using var client = this.CreateSeerrClient(customHeaders);
             using var httpRequest = new HttpRequestMessage(HttpMethod.Get, $"{baseUrl}/api/v1/status");
             httpRequest.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue(MediaTypeNames.Application.Json));
 
@@ -253,8 +266,8 @@ public class SeerrController : ControllerBase
             using var timeoutSource = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             timeoutSource.CancelAfter(TimeSpan.FromSeconds(10));
 
-            using var response = await client.SendAsync(httpRequest, timeoutSource.Token).ConfigureAwait(false);
-            if (response.IsSuccessStatusCode)
+            using var response = await SendSeerrRequestAsync(client, httpRequest, customHeaders, timeoutSource.Token).ConfigureAwait(false);
+            if (IsSeerrJsonResponse(response))
             {
                 return this.Ok(new
                 {
@@ -268,7 +281,9 @@ public class SeerrController : ControllerBase
             {
                 reachable = false,
                 statusCode = (int)response.StatusCode,
-                message = $"Server responded with HTTP {(int)response.StatusCode} ({response.ReasonPhrase}).",
+                message = response.IsSuccessStatusCode
+                    ? "Expected JSON from Seerr. Check the server URL and reverse proxy settings."
+                    : $"Server responded with HTTP {(int)response.StatusCode} ({response.ReasonPhrase}).",
             });
         }
         catch (HttpRequestException ex)
@@ -314,13 +329,15 @@ public class SeerrController : ControllerBase
             return this.BadRequest(new { message = "A valid Seerr URL is required." });
         }
 
+        var customHeaders = GetCustomHeaders(baseUrl, request.SeerrCustomHeaders);
+
         try
         {
             // Acquire active CSRF credentials if CSRF protection is enabled on the target Seerr server
-            var csrf = await this.EnsureCsrfTokenAsync(baseUrl, null, cancellationToken).ConfigureAwait(false);
+            var csrf = await this.EnsureCsrfTokenAsync(baseUrl, null, customHeaders, cancellationToken).ConfigureAwait(false);
 
             // Contact Seerr's Quick Connect initiation endpoint directly
-            using var client = this.httpClientFactory.CreateClient();
+            using var client = this.CreateSeerrClient(customHeaders);
             using var httpRequest = new HttpRequestMessage(HttpMethod.Post, $"{baseUrl}/api/v1/auth/jellyfin/quickconnect/initiate");
             httpRequest.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue(MediaTypeNames.Application.Json));
 
@@ -330,7 +347,7 @@ public class SeerrController : ControllerBase
             using var timeoutSource = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             timeoutSource.CancelAfter(RequestTimeout);
 
-            using var response = await client.SendAsync(httpRequest, timeoutSource.Token).ConfigureAwait(false);
+            using var response = await SendSeerrRequestAsync(client, httpRequest, customHeaders, timeoutSource.Token).ConfigureAwait(false);
             if (!response.IsSuccessStatusCode)
             {
                 this.logger.LogWarning("Seerr Quick Connect initiate failed with status {StatusCode}", response.StatusCode);
@@ -389,9 +406,11 @@ public class SeerrController : ControllerBase
             return this.BadRequest(new { message = "A valid Seerr URL and Secret are required." });
         }
 
+        var customHeaders = GetCustomHeaders(baseUrl, request.SeerrCustomHeaders);
+
         try
         {
-            using var client = this.httpClientFactory.CreateClient();
+            using var client = this.CreateSeerrClient(customHeaders);
 
             // Step 1: Query Seerr's Quick Connect check endpoint to see if administrator approved the code
             var checkUrl = $"{baseUrl}/api/v1/auth/jellyfin/quickconnect/check?secret={Uri.EscapeDataString(request.Secret)}";
@@ -401,7 +420,7 @@ public class SeerrController : ControllerBase
             using var timeoutSource = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             timeoutSource.CancelAfter(RequestTimeout);
 
-            using var checkResponse = await client.SendAsync(checkRequest, timeoutSource.Token).ConfigureAwait(false);
+            using var checkResponse = await SendSeerrRequestAsync(client, checkRequest, customHeaders, timeoutSource.Token).ConfigureAwait(false);
             if (!checkResponse.IsSuccessStatusCode)
             {
                 return this.Ok(new SeerrQuickConnectCheckResult
@@ -428,7 +447,7 @@ public class SeerrController : ControllerBase
 
             // Step 2: Exchange authorized secret for an authenticated session with Seerr
             // Acquire active CSRF credentials if CSRF protection is enabled on the target Seerr server
-            var csrf = await this.EnsureCsrfTokenAsync(baseUrl, null, cancellationToken).ConfigureAwait(false);
+            var csrf = await this.EnsureCsrfTokenAsync(baseUrl, null, customHeaders, cancellationToken).ConfigureAwait(false);
 
             var authPayload = JsonSerializer.Serialize(new { secret = request.Secret });
             using var exchangeRequest = new HttpRequestMessage(HttpMethod.Post, $"{baseUrl}/api/v1/auth/jellyfin/quickconnect/authenticate")
@@ -440,7 +459,7 @@ public class SeerrController : ControllerBase
             // Attach CSRF cookies and verification tokens to prevent EBADCSRFTOKEN rejection
             AttachCsrfHeaders(exchangeRequest, baseUrl, csrf);
 
-            using var exchangeResponse = await client.SendAsync(exchangeRequest, timeoutSource.Token).ConfigureAwait(false);
+            using var exchangeResponse = await SendSeerrRequestAsync(client, exchangeRequest, customHeaders, timeoutSource.Token).ConfigureAwait(false);
             if (!exchangeResponse.IsSuccessStatusCode)
             {
                 return this.StatusCode(StatusCodes.Status502BadGateway, new SeerrQuickConnectCheckResult
@@ -464,7 +483,7 @@ public class SeerrController : ControllerBase
             }
 
             // Step 3: Fetch Seerr's main settings to extract the server's API key
-            var apiKey = await this.FetchSeerrApiKeyAsync(baseUrl, cookieHeader, timeoutSource.Token).ConfigureAwait(false);
+            var apiKey = await this.FetchSeerrApiKeyAsync(baseUrl, cookieHeader, customHeaders, timeoutSource.Token).ConfigureAwait(false);
             if (string.IsNullOrWhiteSpace(apiKey))
             {
                 return this.StatusCode(StatusCodes.Status502BadGateway, new SeerrQuickConnectCheckResult
@@ -476,7 +495,7 @@ public class SeerrController : ControllerBase
             }
 
             // Step 4: Persist the configuration in the Litefin plugin
-            SaveSeerrConfiguration(baseUrl, apiKey);
+            SaveSeerrConfiguration(baseUrl, apiKey, customHeaders);
 
             this.logger.LogInformation("Successfully paired Litefin with Seerr via Quick Connect at {Url}", baseUrl);
 
@@ -536,14 +555,16 @@ public class SeerrController : ControllerBase
 
         var password = request.Password ?? string.Empty;
 
+        var customHeaders = GetCustomHeaders(baseUrl, request.SeerrCustomHeaders);
+
         try
         {
-            using var client = this.httpClientFactory.CreateClient();
+            using var client = this.CreateSeerrClient(customHeaders);
             using var timeoutSource = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             timeoutSource.CancelAfter(RequestTimeout);
 
             // Acquire active CSRF credentials if CSRF protection is enabled on the target Seerr server
-            var csrf = await this.EnsureCsrfTokenAsync(baseUrl, null, timeoutSource.Token).ConfigureAwait(false);
+            var csrf = await this.EnsureCsrfTokenAsync(baseUrl, null, customHeaders, timeoutSource.Token).ConfigureAwait(false);
 
             // Attempt Jellyfin authentication endpoint on Seerr first
             var jellyfinLoginPayload = JsonSerializer.Serialize(new
@@ -561,7 +582,7 @@ public class SeerrController : ControllerBase
             // Attach CSRF cookies and verification tokens to prevent EBADCSRFTOKEN rejection
             AttachCsrfHeaders(jfRequest, baseUrl, csrf);
 
-            using var jfResponse = await client.SendAsync(jfRequest, timeoutSource.Token).ConfigureAwait(false);
+            using var jfResponse = await SendSeerrRequestAsync(client, jfRequest, customHeaders, timeoutSource.Token).ConfigureAwait(false);
 
             string? cookieHeader = null;
             if (jfResponse.IsSuccessStatusCode)
@@ -586,7 +607,7 @@ public class SeerrController : ControllerBase
                 // Attach CSRF cookies and verification tokens to the local authentication fallback
                 AttachCsrfHeaders(localRequest, baseUrl, csrf);
 
-                using var localResponse = await client.SendAsync(localRequest, timeoutSource.Token).ConfigureAwait(false);
+                using var localResponse = await SendSeerrRequestAsync(client, localRequest, customHeaders, timeoutSource.Token).ConfigureAwait(false);
                 if (localResponse.IsSuccessStatusCode)
                 {
                     cookieHeader = GetCookieHeader(localResponse);
@@ -612,7 +633,7 @@ public class SeerrController : ControllerBase
             }
 
             // Query Seerr settings/main to obtain the administrator API key
-            var apiKey = await this.FetchSeerrApiKeyAsync(baseUrl, cookieHeader, timeoutSource.Token).ConfigureAwait(false);
+            var apiKey = await this.FetchSeerrApiKeyAsync(baseUrl, cookieHeader, customHeaders, timeoutSource.Token).ConfigureAwait(false);
             if (string.IsNullOrWhiteSpace(apiKey))
             {
                 return this.StatusCode(StatusCodes.Status403Forbidden, new SeerrAdminLoginResult
@@ -623,7 +644,7 @@ public class SeerrController : ControllerBase
             }
 
             // Persist the configuration in the Litefin plugin
-            SaveSeerrConfiguration(baseUrl, apiKey);
+            SaveSeerrConfiguration(baseUrl, apiKey, customHeaders);
 
             this.logger.LogInformation("Successfully configured Seerr via admin login at {Url}", baseUrl);
 
@@ -1101,10 +1122,11 @@ public class SeerrController : ControllerBase
         }
 
         var imagePath = string.Join('/', segments);
+        var customHeaders = GetCustomHeaders(baseUrl);
 
         try
         {
-            using var client = this.httpClientFactory.CreateClient();
+            using var client = this.CreateSeerrClient(customHeaders);
             client.Timeout = RequestTimeout;
 
             // Bodies over the cap make SendAsync throw HttpRequestException, which falls back to the redirect
@@ -1114,7 +1136,7 @@ public class SeerrController : ControllerBase
             timeoutSource.CancelAfter(RequestTimeout);
 
             using var request = new HttpRequestMessage(HttpMethod.Get, $"{baseUrl}/imageproxy/tmdb/{imagePath}");
-            using var response = await client.SendAsync(request, timeoutSource.Token).ConfigureAwait(false);
+            using var response = await SendSeerrRequestAsync(client, request, customHeaders, timeoutSource.Token).ConfigureAwait(false);
             var contentType = response.Content.Headers.ContentType?.MediaType;
 
             if (response.IsSuccessStatusCode && contentType != null && AllowedImageContentTypes.TryGetValue(contentType, out var responseType))
@@ -1921,13 +1943,15 @@ public class SeerrController : ControllerBase
         return responseBody.Contains("csrf", StringComparison.OrdinalIgnoreCase);
     }
 
-    private static void SaveSeerrConfiguration(string baseUrl, string apiKey)
+    private static void SaveSeerrConfiguration(string baseUrl, string apiKey, Collection<SeerrCustomHeader>? customHeaders)
     {
         var plugin = Plugin.Instance;
         if (plugin != null)
         {
-            plugin.Configuration.SeerrUrl = baseUrl;
-            plugin.Configuration.SeerrApiKey = apiKey;
+            var configuration = plugin.Configuration;
+            configuration.SeerrCustomHeaders = customHeaders ?? [];
+            configuration.SeerrUrl = baseUrl;
+            configuration.SeerrApiKey = apiKey;
             plugin.SaveConfiguration();
         }
     }
@@ -2059,18 +2083,82 @@ public class SeerrController : ControllerBase
         return dict;
     }
 
+    private static Collection<SeerrCustomHeader>? GetCustomHeaders(
+        string baseUrl,
+        Collection<SeerrCustomHeader>? explicitHeaders = null)
+    {
+        var configuration = Plugin.Instance?.Configuration;
+        return explicitHeaders ?? (TryNormalizeUrl(configuration?.SeerrUrl, out var configuredUrl)
+            && string.Equals(configuredUrl, baseUrl, StringComparison.Ordinal)
+            ? configuration?.SeerrCustomHeaders
+            : null);
+    }
+
+    private static bool HasCustomHeaderValue(SeerrCustomHeader? header)
+        => header is { Enabled: true }
+            && !string.IsNullOrWhiteSpace(header.Name)
+            && !string.IsNullOrWhiteSpace(header.Value);
+
+    private static bool IsSeerrJsonResponse(HttpResponseMessage response)
+        => response.IsSuccessStatusCode
+            && string.Equals(response.Content.Headers.ContentType?.MediaType, MediaTypeNames.Application.Json, StringComparison.OrdinalIgnoreCase);
+
+    private static Task<HttpResponseMessage> SendSeerrRequestAsync(
+        HttpClient client,
+        HttpRequestMessage request,
+        Collection<SeerrCustomHeader>? customHeaders,
+        CancellationToken cancellationToken)
+    {
+        if (customHeaders != null)
+        {
+            foreach (var header in customHeaders)
+            {
+                if (header == null || !HasCustomHeaderValue(header))
+                {
+                    continue;
+                }
+
+                var name = header.Name.Trim();
+                var value = header.Value.Trim();
+                if (value.Contains('\r', StringComparison.Ordinal) || value.Contains('\n', StringComparison.Ordinal)
+                    || name.Equals("Host", StringComparison.OrdinalIgnoreCase)
+                    || name.Equals("X-Api-Key", StringComparison.OrdinalIgnoreCase)
+                    || name.Equals("X-Api-User", StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                if (name.Equals("Cookie", StringComparison.OrdinalIgnoreCase)
+                    && request.Headers.TryGetValues("Cookie", out var cookies))
+                {
+                    var combinedCookies = string.Join("; ", cookies) + "; " + value;
+                    request.Headers.Remove("Cookie");
+                    request.Headers.TryAddWithoutValidation("Cookie", combinedCookies);
+                }
+                else if (!request.Headers.NonValidated.Contains(name))
+                {
+                    request.Headers.TryAddWithoutValidation(name, value);
+                }
+            }
+        }
+
+        return client.SendAsync(request, cancellationToken);
+    }
+
     /// <summary>
     /// Ensures that valid CSRF credentials exist for the specified Seerr instance.
     /// Probes Seerr's status endpoint if not cached or expired to seed the session cookies and token.
     /// </summary>
     /// <param name="baseUrl">The normalized base URL of the Seerr server.</param>
     /// <param name="apiKey">Optional API key to authenticate probe requests.</param>
+    /// <param name="customHeaders">The reverse proxy headers for this Seerr connection.</param>
     /// <param name="cancellationToken">The cancellation token.</param>
     /// <param name="forceRefresh">Whether to bypass cache and force a new upstream probe.</param>
     /// <returns>The active CSRF credentials if CSRF protection is active; otherwise null.</returns>
     private async Task<SeerrCsrfToken?> EnsureCsrfTokenAsync(
         string baseUrl,
         string? apiKey,
+        Collection<SeerrCustomHeader>? customHeaders,
         CancellationToken cancellationToken,
         bool forceRefresh = false)
     {
@@ -2081,10 +2169,11 @@ public class SeerrController : ControllerBase
             return cached.IsEnabled ? cached : null;
         }
 
+        var reachedSeerr = false;
         try
         {
             // Create client to probe the upstream server
-            using var client = this.httpClientFactory.CreateClient();
+            using var client = this.CreateSeerrClient(customHeaders);
             client.Timeout = TimeSpan.FromSeconds(10);
 
             // Probe Seerr's status endpoint to trigger the global csurf middleware
@@ -2108,10 +2197,12 @@ public class SeerrController : ControllerBase
             timeoutSource.CancelAfter(TimeSpan.FromSeconds(10));
 
             // Send probe request
-            using var response = await client.SendAsync(probeRequest, timeoutSource.Token).ConfigureAwait(false);
+            using var response = await SendSeerrRequestAsync(client, probeRequest, customHeaders, timeoutSource.Token).ConfigureAwait(false);
+
+            reachedSeerr = IsSeerrJsonResponse(response);
 
             // Extract CSRF secret and token from response headers
-            if (TryExtractCsrfToken(response, out var secret, out var token))
+            if (reachedSeerr && TryExtractCsrfToken(response, out var secret, out var token))
             {
                 var tokenState = new SeerrCsrfToken(secret, token, DateTime.UtcNow.AddMinutes(30));
                 CsrfTokenCache[baseUrl] = tokenState;
@@ -2128,9 +2219,10 @@ public class SeerrController : ControllerBase
                 using var authMeTimeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
                 authMeTimeout.CancelAfter(TimeSpan.FromSeconds(10));
 
-                using var authMeResponse = await client.SendAsync(authMeRequest, authMeTimeout.Token).ConfigureAwait(false);
+                using var authMeResponse = await SendSeerrRequestAsync(client, authMeRequest, customHeaders, authMeTimeout.Token).ConfigureAwait(false);
 
-                if (TryExtractCsrfToken(authMeResponse, out secret, out token))
+                reachedSeerr |= IsSeerrJsonResponse(authMeResponse);
+                if (IsSeerrJsonResponse(authMeResponse) && TryExtractCsrfToken(authMeResponse, out secret, out token))
                 {
                     var tokenState = new SeerrCsrfToken(secret, token, DateTime.UtcNow.AddMinutes(30));
                     CsrfTokenCache[baseUrl] = tokenState;
@@ -2145,19 +2237,26 @@ public class SeerrController : ControllerBase
 
         // If Seerr has CSRF protection disabled, no cookies will be returned.
         // Cache this disabled state for 30 minutes so subsequent calls bypass all probing with zero overhead.
-        var disabledState = new SeerrCsrfToken(DateTime.UtcNow.AddMinutes(30));
-        CsrfTokenCache[baseUrl] = disabledState;
+        if (reachedSeerr)
+        {
+            CsrfTokenCache[baseUrl] = new SeerrCsrfToken(DateTime.UtcNow.AddMinutes(30));
+        }
+
         return null;
     }
 
-    private async Task<string?> FetchSeerrApiKeyAsync(string baseUrl, string cookieHeader, CancellationToken cancellationToken)
+    private async Task<string?> FetchSeerrApiKeyAsync(
+        string baseUrl,
+        string cookieHeader,
+        Collection<SeerrCustomHeader>? customHeaders,
+        CancellationToken cancellationToken)
     {
-        using var client = this.httpClientFactory.CreateClient();
+        using var client = this.CreateSeerrClient(customHeaders);
         using var settingsRequest = new HttpRequestMessage(HttpMethod.Get, $"{baseUrl}/api/v1/settings/main");
         settingsRequest.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue(MediaTypeNames.Application.Json));
         settingsRequest.Headers.Add("Cookie", cookieHeader);
 
-        using var settingsResponse = await client.SendAsync(settingsRequest, cancellationToken).ConfigureAwait(false);
+        using var settingsResponse = await SendSeerrRequestAsync(client, settingsRequest, customHeaders, cancellationToken).ConfigureAwait(false);
         if (!settingsResponse.IsSuccessStatusCode)
         {
             this.logger.LogWarning("Failed to query Seerr main settings with status {StatusCode}", settingsResponse.StatusCode);
@@ -2432,6 +2531,11 @@ public class SeerrController : ControllerBase
         }
     }
 
+    private HttpClient CreateSeerrClient(Collection<SeerrCustomHeader>? customHeaders)
+        => customHeaders?.Any(HasCustomHeaderValue) == true
+            ? this.httpClientFactory.CreateClient(SeerrHttpClientRegistration.ClientName)
+            : this.httpClientFactory.CreateClient();
+
     private async Task<HttpResponseMessage> SendAsync(
         HttpMethod method,
         string path,
@@ -2448,7 +2552,7 @@ public class SeerrController : ControllerBase
         }
 
         // Delegate to unified SendAsync implementation with resolved credentials
-        return await this.SendAsync(method, path, body, baseUrl, apiKey, cancellationToken, seerrUserId).ConfigureAwait(false);
+        return await this.SendAsync(method, path, body, baseUrl, apiKey, cancellationToken, seerrUserId, GetCustomHeaders(baseUrl)).ConfigureAwait(false);
     }
 
     private async Task<HttpResponseMessage> SendAsync(
@@ -2458,10 +2562,11 @@ public class SeerrController : ControllerBase
         string baseUrl,
         string apiKey,
         CancellationToken cancellationToken,
-        int? seerrUserId = null)
+        int? seerrUserId = null,
+        Collection<SeerrCustomHeader>? customHeaders = null)
     {
         // Acquire an HTTP client from factory
-        using var client = this.httpClientFactory.CreateClient();
+        using var client = this.CreateSeerrClient(customHeaders);
         client.Timeout = RequestTimeout;
 
         // -----------------------------------------------------------------
@@ -2477,7 +2582,7 @@ public class SeerrController : ControllerBase
         if (isStateChanging)
         {
             // Ensure valid CSRF credentials exist before dispatching the mutating call
-            csrf = await this.EnsureCsrfTokenAsync(baseUrl, apiKey, cancellationToken).ConfigureAwait(false);
+            csrf = await this.EnsureCsrfTokenAsync(baseUrl, apiKey, customHeaders, cancellationToken).ConfigureAwait(false);
         }
 
         // Local factory creating a clean HttpRequestMessage (and fresh content stream if retried)
@@ -2523,7 +2628,7 @@ public class SeerrController : ControllerBase
 
         // Execute initial HTTP request attempt
         using var request = CreateRequestMessage();
-        var response = await client.SendAsync(request, timeoutSource.Token).ConfigureAwait(false);
+        var response = await SendSeerrRequestAsync(client, request, customHeaders, timeoutSource.Token).ConfigureAwait(false);
 
         // Fully buffer response content into memory for inspection and subsequent stream consumption
         await response.Content.LoadIntoBufferAsync(cancellationToken).ConfigureAwait(false);
@@ -2541,11 +2646,11 @@ public class SeerrController : ControllerBase
                 this.logger.LogWarning("Seerr rejected {Method} {Path} with invalid CSRF token. Refreshing CSRF credentials and retrying...", method, path);
 
                 // Force refresh CSRF credentials from upstream
-                csrf = await this.EnsureCsrfTokenAsync(baseUrl, apiKey, cancellationToken, forceRefresh: true).ConfigureAwait(false);
+                csrf = await this.EnsureCsrfTokenAsync(baseUrl, apiKey, customHeaders, cancellationToken, forceRefresh: true).ConfigureAwait(false);
 
                 // Build a fresh request message with updated CSRF credentials
                 using var retryRequest = CreateRequestMessage();
-                var retryResponse = await client.SendAsync(retryRequest, timeoutSource.Token).ConfigureAwait(false);
+                var retryResponse = await SendSeerrRequestAsync(client, retryRequest, customHeaders, timeoutSource.Token).ConfigureAwait(false);
                 await retryResponse.Content.LoadIntoBufferAsync(cancellationToken).ConfigureAwait(false);
 
                 // Dispose the failed response and replace with the retry outcome

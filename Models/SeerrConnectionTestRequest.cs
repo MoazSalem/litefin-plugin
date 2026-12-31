@@ -4,6 +4,7 @@
 
 namespace Litefin.Plugin.Models;
 
+using System.Collections.ObjectModel;
 using System.ComponentModel.DataAnnotations;
 
 /// <summary>
@@ -23,4 +24,11 @@ public class SeerrConnectionTestRequest
     /// Gets or sets the Seerr API key. Optional when testing reachability.
     /// </summary>
     public string? SeerrApiKey { get; set; } = string.Empty;
+
+    /// <summary>
+    /// Gets or sets optional custom HTTP headers for authenticating through reverse proxies.
+    /// </summary>
+#pragma warning disable CA2227 // Collection properties should be read-only - setter required for JSON deserialization
+    public Collection<SeerrCustomHeader>? SeerrCustomHeaders { get; set; }
+#pragma warning restore CA2227
 }

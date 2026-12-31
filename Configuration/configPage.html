@@ -131,7 +131,7 @@
                     transition: all 0.2s cubic-bezier(0.16, 1, 0.3, 1);
                   "
                 >
-                  <span>Save URL</span>
+                  <span>Save Connection</span>
                 </button>
               </div>
               <!-- Dynamic unsaved changes warning notice -->
@@ -152,8 +152,8 @@
                 "
               >
                 <span
-                  >The current URL differs from the saved configuration and is
-                  not saved yet. Click &ldquo;Save URL&rdquo; to apply.</span
+                  >Seerr connection settings have unsaved changes. Click
+                  &ldquo;Save Connection&rdquo; to apply.</span
                 >
               </div>
               <!-- Helper description beneath the inline group -->
@@ -164,6 +164,137 @@
                 The base URL of your Seerr server without <code>/api/v1</code>.
               </div>
             </div>
+
+            <!-- Seerr Custom HTTP Headers Card (Cloudflare Access / Reverse Proxy) -->
+            <div
+              id="seerr-custom-headers-card"
+              style="
+                background: #18181b;
+                border: 1px solid #27272a;
+                border-radius: 10px;
+                padding: 1.25em 1.5em;
+                margin-bottom: 1.5em;
+              "
+            >
+              <div
+                style="
+                  display: flex;
+                  align-items: center;
+                  justify-content: space-between;
+                  margin-bottom: 0.8em;
+                  flex-wrap: wrap;
+                  gap: 10px;
+                "
+              >
+                <div>
+                  <div
+                    style="
+                      font-weight: 600;
+                      color: #f4f4f5;
+                      font-size: 1em;
+                      display: flex;
+                      align-items: center;
+                      gap: 8px;
+                    "
+                  >
+                    <span>Custom HTTP Headers</span>
+                    <span
+                      style="
+                        font-size: 0.75em;
+                        font-weight: 500;
+                        color: #a1a1aa;
+                        background: #27272a;
+                        padding: 0.2em 0.6em;
+                        border-radius: 4px;
+                      "
+                      >Cloudflare Access / Reverse Proxy</span
+                    >
+                  </div>
+                  <div
+                    style="
+                      color: #71717a;
+                      font-size: 0.85em;
+                      margin-top: 0.25em;
+                    "
+                  >
+                    Attach custom headers (e.g. Cloudflare Service Tokens) when reaching Seerr via an external URL.
+                  </div>
+                </div>
+                <!-- Quick Preset insertion actions -->
+                <div style="display: flex; gap: 8px; flex-wrap: wrap">
+                  <button
+                    is="emby-button"
+                    type="button"
+                    class="raised"
+                    id="btn-preset-cloudflare"
+                    title="Insert Cloudflare Zero Trust Service Token headers"
+                    style="
+                      background: #27272a;
+                      border: 1px solid #3f3f46;
+                      color: #f4f4f5;
+                      border-radius: 6px;
+                      font-size: 0.85em;
+                      padding: 0.4em 0.8em;
+                      cursor: pointer;
+                    "
+                  >
+                    <span>+ Cloudflare Preset</span>
+                  </button>
+                  <button
+                    is="emby-button"
+                    type="button"
+                    class="raised"
+                    id="btn-preset-pangolin"
+                    title="Insert Pangolin Access Token headers"
+                    style="
+                      background: #27272a;
+                      border: 1px solid #3f3f46;
+                      color: #f4f4f5;
+                      border-radius: 6px;
+                      font-size: 0.85em;
+                      padding: 0.4em 0.8em;
+                      cursor: pointer;
+                    "
+                  >
+                    <span>+ Pangolin Preset</span>
+                  </button>
+                  <button
+                    is="emby-button"
+                    type="button"
+                    class="raised"
+                    id="btn-add-seerr-header"
+                    style="
+                      background: #2563eb;
+                      border: 1px solid #3b82f6;
+                      color: #ffffff;
+                      border-radius: 6px;
+                      font-size: 0.85em;
+                      padding: 0.4em 0.8em;
+                      cursor: pointer;
+                    "
+                  >
+                    <span>+ Add Header</span>
+                  </button>
+                </div>
+              </div>
+
+              <!-- Headers List Container -->
+              <div
+                id="seerr-headers-container"
+                style="display: flex; flex-direction: column; gap: 8px; margin-top: 0.5em"
+              >
+                <!-- Rendered dynamically -->
+              </div>
+
+              <!-- Empty state notice -->
+              <div
+                id="seerr-headers-empty"
+                style="color: #52525b; font-size: 0.85em; font-style: italic; padding: 0.4em 0"
+              >
+                No custom headers configured. Direct local connections or open proxies do not require headers.
+              </div>
+            </div>
+
 
             <!-- Configured API Key Card -->
             <div
@@ -1051,12 +1182,14 @@
           setSeerrStatus("Initiating Quick Connect session...", null, true);
           Dashboard.showLoadingMsg();
 
+          var customHeaders = getSeerrHeaders();
+
           ApiClient.ajax({
             type: "POST",
             url: ApiClient.getUrl("Litefin/Seerr/Auth/QuickConnect/Initiate"),
             contentType: "application/json",
             dataType: "json",
-            data: JSON.stringify({ SeerrUrl: seerrUrl }),
+            data: JSON.stringify({ SeerrUrl: seerrUrl, SeerrCustomHeaders: customHeaders }),
           })
             .then(function (result) {
               Dashboard.hideLoadingMsg();
@@ -1125,6 +1258,7 @@
                   data: JSON.stringify({
                     SeerrUrl: seerrUrl,
                     Secret: qcSecret,
+                    SeerrCustomHeaders: customHeaders,
                   }),
                 })
                   .then(function (statusResult) {
@@ -1196,6 +1330,7 @@
               SeerrUrl: seerrUrl,
               Username: username,
               Password: password,
+              SeerrCustomHeaders: getSeerrHeaders(),
             }),
           })
             .then(function (result) {
@@ -1228,12 +1363,12 @@
 
         // Holds the currently persisted Seerr Server URL from the configuration
         var savedSeerrUrl = "";
+        var savedSeerrHeaders = "[]";
 
         /**
-         * Compares current input value with the persisted configuration URL.
-         * Toggles the warning pill below the input field.
+         * Shows when the Seerr URL or custom headers have unsaved changes.
          */
-        function checkSeerrUrlChanged() {
+        function checkSeerrConnectionChanged() {
           // Retrieve and normalize the current input value
           var urlInput = document.querySelector("#txt-seerr-url");
           var currentUrl = urlInput
@@ -1246,8 +1381,7 @@
             return;
           }
 
-          // Reveal warning if the value differs from the saved configuration
-          if (currentUrl !== savedSeerrUrl) {
+          if (currentUrl !== savedSeerrUrl || JSON.stringify(getSeerrHeaders()) !== savedSeerrHeaders) {
             warningEl.style.display = "block";
           } else {
             warningEl.style.display = "none";
@@ -1337,6 +1471,131 @@
             });
         }
 
+
+        // =========================================================================
+        // Seerr Custom HTTP Headers UI Logic
+        // =========================================================================
+
+        function addSeerrHeaderRow(name, value, enabled) {
+          var container = document.querySelector("#seerr-headers-container");
+          var emptyNotice = document.querySelector("#seerr-headers-empty");
+          if (!container) return;
+
+          if (emptyNotice) emptyNotice.style.display = "none";
+
+          var row = document.createElement("div");
+          row.className = "seerr-header-row";
+          row.style.cssText = "display: flex; gap: 8px; align-items: center; width: 100%;";
+
+          var isEnabled = enabled !== false;
+
+          row.innerHTML = `
+            <label style="display: flex; align-items: center; margin: 0; cursor: pointer;" title="Enable/Disable Header">
+              <input type="checkbox" class="seerr-header-enabled" ${isEnabled ? "checked" : ""} style="cursor: pointer; margin: 0;" />
+            </label>
+            <input
+              is="emby-input"
+              type="text"
+              class="seerr-header-name"
+              placeholder="Header Name (e.g. CF-Access-Client-Id)"
+
+              style="border-radius: 6px; flex: 1; min-width: 0; margin: 0; font-family: monospace; font-size: 0.9em;"
+            />
+            <input
+              is="emby-input"
+              type="password"
+              class="seerr-header-value"
+              placeholder="Header Value"
+
+              style="border-radius: 6px; flex: 1.5; min-width: 0; margin: 0; font-family: monospace; font-size: 0.9em;"
+            />
+            <button
+              type="button"
+              class="btn-toggle-val-visibility"
+              title="Show/Hide Value"
+              style="background: #27272a; border: 1px solid #3f3f46; color: #a1a1aa; border-radius: 6px; padding: 0.4em 0.6em; cursor: pointer; margin: 0; flex-shrink: 0;"
+            >
+              👁
+            </button>
+            <button
+              type="button"
+              class="btn-remove-header"
+              title="Remove Header"
+              style="background: rgba(239, 68, 68, 0.15); border: 1px solid rgba(239, 68, 68, 0.3); color: #f87171; border-radius: 6px; padding: 0.4em 0.7em; cursor: pointer; margin: 0; flex-shrink: 0;"
+            >
+              &times;
+            </button>
+          `;
+
+          row.querySelector(".seerr-header-name").value = name || "";
+          var valInput = row.querySelector(".seerr-header-value");
+          valInput.value = value || "";
+          var toggleBtn = row.querySelector(".btn-toggle-val-visibility");
+          toggleBtn.onclick = function () {
+            if (valInput.type === "password") {
+              valInput.type = "text";
+              toggleBtn.style.color = "#38bdf8";
+            } else {
+              valInput.type = "password";
+              toggleBtn.style.color = "#a1a1aa";
+            }
+          };
+
+          var removeBtn = row.querySelector(".btn-remove-header");
+          removeBtn.onclick = function () {
+            row.remove();
+            checkSeerrConnectionChanged();
+            if (container.children.length === 0 && emptyNotice) {
+              emptyNotice.style.display = "block";
+            }
+          };
+
+          container.appendChild(row);
+        }
+
+        function addSeerrHeaderPreset(names) {
+          var existingNames = getSeerrHeaders().map(function (header) {
+            return header.Name.toLowerCase();
+          });
+          names.forEach(function (name) {
+            if (!existingNames.includes(name.toLowerCase())) {
+              addSeerrHeaderRow(name, "");
+            }
+          });
+          checkSeerrConnectionChanged();
+        }
+
+        function getSeerrHeaders() {
+          var rows = document.querySelectorAll("#seerr-headers-container .seerr-header-row");
+          var headers = [];
+          rows.forEach(function (r) {
+            var name = (r.querySelector(".seerr-header-name")?.value || "").trim();
+            var val = (r.querySelector(".seerr-header-value")?.value || "").trim();
+            var enabled = !!r.querySelector(".seerr-header-enabled")?.checked;
+            if (name) {
+              headers.push({ Name: name, Value: val, Enabled: enabled });
+            }
+          });
+          return headers;
+        }
+
+        function renderSeerrHeaders(headers) {
+          var container = document.querySelector("#seerr-headers-container");
+          var emptyNotice = document.querySelector("#seerr-headers-empty");
+          if (!container) return;
+
+          container.innerHTML = "";
+          if (!headers || headers.length === 0) {
+            if (emptyNotice) emptyNotice.style.display = "block";
+            return;
+          }
+
+          if (emptyNotice) emptyNotice.style.display = "none";
+          headers.forEach(function (h) {
+            addSeerrHeaderRow(h.Name || h.name || "", h.Value || h.value || "", h.Enabled !== false && h.enabled !== false);
+          });
+        }
+
         function loadSeerrConfiguration() {
           // Fetch existing plugin configuration from Jellyfin server
           ApiClient.getPluginConfiguration(LitefinConfig.pluginUniqueId).then(
@@ -1352,9 +1611,11 @@
               document.querySelector("#txt-seerr-url").value =
                 config.SeerrUrl || "";
               document.querySelector("#txt-seerr-api-key").value = apiKey;
+              renderSeerrHeaders(config.SeerrCustomHeaders || []);
+              savedSeerrHeaders = JSON.stringify(getSeerrHeaders());
 
               // Refresh warning state based on loaded configuration
-              checkSeerrUrlChanged();
+              checkSeerrConnectionChanged();
 
               // Toggle visibility: hide the 3 methods if key is configured
               updateSeerrKeyVisibility(apiKey.length > 0);
@@ -1373,6 +1634,7 @@
             config.SeerrApiKey = document
               .querySelector("#txt-seerr-api-key")
               .value.trim();
+            config.SeerrCustomHeaders = getSeerrHeaders();
             return ApiClient.updatePluginConfiguration(
               LitefinConfig.pluginUniqueId,
               config,
@@ -1381,10 +1643,9 @@
         }
 
         /**
-         * Persists the Seerr server base URL independently to plugin configuration.
-         * Validates the URL input, trims trailing slashes, and updates the stored configuration.
+         * Saves the Seerr URL and custom headers while preserving the API key.
          */
-        function saveSeerrUrl() {
+        function saveSeerrConnection() {
           // Extract and sanitize the current URL input value
           var urlInput = document.querySelector("#txt-seerr-url");
           var seerrUrl = urlInput
@@ -1401,7 +1662,8 @@
           urlInput.value = seerrUrl;
 
           // Indicate active progress state in the UI
-          setSeerrStatus("Saving Seerr URL...", null, true);
+          var customHeaders = getSeerrHeaders();
+          setSeerrStatus("Saving Seerr connection settings...", null, true);
           Dashboard.showLoadingMsg();
 
           // Fetch current plugin settings to preserve existing API key and backup records
@@ -1409,6 +1671,7 @@
             .then(function (config) {
               // Update the Seerr URL setting
               config.SeerrUrl = seerrUrl;
+              config.SeerrCustomHeaders = customHeaders;
 
               // Persist the modified configuration back to the Jellyfin server
               return ApiClient.updatePluginConfiguration(
@@ -1419,10 +1682,11 @@
             .then(function () {
               // Update local saved reference and hide warning
               savedSeerrUrl = seerrUrl;
-              checkSeerrUrlChanged();
+              savedSeerrHeaders = JSON.stringify(customHeaders);
+              checkSeerrConnectionChanged();
 
               // Notify user of successful save operation
-              setSeerrStatus("Seerr URL saved successfully.", true);
+              setSeerrStatus("Seerr connection settings saved.", true);
               Dashboard.hideLoadingMsg();
             })
             .catch(function (err) {
@@ -1430,7 +1694,7 @@
               var errMsg =
                 err && err.responseJSON && err.responseJSON.Message
                   ? err.responseJSON.Message
-                  : "Unable to save Seerr URL.";
+                  : "Unable to save Seerr connection settings.";
               setSeerrStatus(errMsg, false);
               Dashboard.hideLoadingMsg();
             });
@@ -1445,7 +1709,8 @@
               savedSeerrUrl = urlInput
                 ? urlInput.value.trim().replace(/\/+$/, "")
                 : "";
-              checkSeerrUrlChanged();
+              savedSeerrHeaders = JSON.stringify(getSeerrHeaders());
+              checkSeerrConnectionChanged();
 
               // Update visibility based on newly saved API key
               var apiKey = (
@@ -1489,7 +1754,7 @@
             url: ApiClient.getUrl("Litefin/Seerr/Status/Ping"),
             contentType: "application/json",
             dataType: "json",
-            data: JSON.stringify({ SeerrUrl: seerrUrl }),
+            data: JSON.stringify({ SeerrUrl: seerrUrl, SeerrCustomHeaders: getSeerrHeaders() }),
           })
             .then(function (result) {
               Dashboard.hideLoadingMsg();
@@ -1547,6 +1812,7 @@
             data: JSON.stringify({
               SeerrUrl: seerrUrl,
               SeerrApiKey: apiKey,
+              SeerrCustomHeaders: getSeerrHeaders(),
             }),
           })
             .then(function (result) {
@@ -1745,8 +2011,8 @@
             // Listen to real-time input events on the Seerr URL field to track unsaved edits
             var seerrUrlInput = document.querySelector("#txt-seerr-url");
             if (seerrUrlInput) {
-              seerrUrlInput.oninput = checkSeerrUrlChanged;
-              seerrUrlInput.onchange = checkSeerrUrlChanged;
+              seerrUrlInput.oninput = checkSeerrConnectionChanged;
+              seerrUrlInput.onchange = checkSeerrConnectionChanged;
             }
 
             // Test Server reachability button directly next to the URL input field
@@ -1760,7 +2026,17 @@
 
             // Save URL action button directly next to the URL input field
             document.querySelector("#btn-save-seerr-url").onclick =
-              saveSeerrUrl;
+              saveSeerrConnection;
+            document.querySelector("#btn-add-seerr-header").onclick = function () {
+              addSeerrHeaderRow("", "");
+            };
+            document.querySelector("#btn-preset-cloudflare").onclick = function () {
+              addSeerrHeaderPreset(["CF-Access-Client-Id", "CF-Access-Client-Secret"]);
+            };
+            document.querySelector("#btn-preset-pangolin").onclick = function () {
+              addSeerrHeaderPreset(["P-Access-Token-Id", "P-Access-Token"]);
+            };
+            document.querySelector("#seerr-headers-container").oninput = checkSeerrConnectionChanged;
             document.querySelector("#btn-start-qc").onclick = startQuickConnect;
             document.querySelector("#btn-open-qc-page").onclick =
               openQuickConnectWindow;

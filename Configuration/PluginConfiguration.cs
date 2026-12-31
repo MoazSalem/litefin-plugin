@@ -23,6 +23,7 @@ public class PluginConfiguration : BasePluginConfiguration
         this.Backups = new Collection<UserBackup>();
         this.SeerrUrl = string.Empty;
         this.SeerrApiKey = string.Empty;
+        this.SeerrCustomHeaders = new Collection<SeerrCustomHeader>();
     }
 
     /// <summary>
@@ -45,4 +46,12 @@ public class PluginConfiguration : BasePluginConfiguration
     /// administrator-only Jellyfin plugin configuration page.
     /// </summary>
     public string SeerrApiKey { get; set; }
+
+    /// <summary>
+    /// Gets or sets the collection of custom HTTP headers sent with outgoing Seerr requests.
+    /// Allows authenticating against Cloudflare Zero Trust / Access or reverse proxies.
+    /// </summary>
+#pragma warning disable CA2227 // Collection properties should be read-only - setter required for JSON deserialization
+    public Collection<SeerrCustomHeader> SeerrCustomHeaders { get; set; }
+#pragma warning restore CA2227
 }
