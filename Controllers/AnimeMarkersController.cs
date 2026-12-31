@@ -42,6 +42,7 @@ public class AnimeMarkersController : ControllerBase
     private readonly ILibraryManager libraryManager;
     private readonly IMediaSourceManager mediaSourceManager;
     private readonly AnimeFillerListService fillerListService;
+    private readonly AnimeListMappingService mappingService;
     private readonly ILogger<AnimeMarkersController> logger;
 
     /// <summary>
@@ -66,6 +67,7 @@ public class AnimeMarkersController : ControllerBase
         // Instantiate the marker resolution and cache service
         var serviceLogger = loggerFactory.CreateLogger<AnimeFillerListService>();
         this.fillerListService = new AnimeFillerListService(httpClientFactory, applicationPaths, serviceLogger);
+        this.mappingService = new AnimeListMappingService(httpClientFactory, loggerFactory.CreateLogger<AnimeListMappingService>());
     }
 
     /// <summary>
@@ -133,6 +135,14 @@ public class AnimeMarkersController : ControllerBase
         };
 
         var episodes = this.libraryManager.GetItemList(episodeQuery).OfType<Episode>().ToList();
+        AnimeListMapping? mapping = null;
+        if (showData != null
+            && episodes.Count > 0
+            && AnimeListMapping.UsesAiredOrder(series)
+            && series.TryGetProviderId(MediaBrowser.Model.Entities.MetadataProvider.Tvdb, out _))
+        {
+            mapping = await this.mappingService.GetMappingAsync(cancellationToken).ConfigureAwait(false);
+        }
 
         // ---------------------------------------------------------------------
         // Episode Media Stream & Canon Marker Association
@@ -146,6 +156,7 @@ public class AnimeMarkersController : ControllerBase
         var (episodeVerdicts, seasonVerdicts) = AnimeEpisodeMapper.MapEpisodes(
             episodes,
             showData,
+            AnimeListMapping.ForSeries(series, mapping),
             ep =>
             {
                 try
