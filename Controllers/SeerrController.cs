@@ -176,18 +176,7 @@ public class SeerrController : ControllerBase
                     return this.Ok(new { available = true, authenticated = true, message = "Connected and authenticated successfully." });
                 }
 
-                if (response.IsSuccessStatusCode)
-                {
-                    return this.Ok(new { available = false, authenticated = false, message = "Expected JSON from Seerr. Check the server URL and reverse proxy settings." });
-                }
-
-                // Handle authorization rejection specifically
-                if ((int)response.StatusCode == 401 || (int)response.StatusCode == 403)
-                {
-                    return this.Ok(new { available = false, authenticated = false, message = "Seerr or its reverse proxy rejected authentication. Check the API key and custom headers." });
-                }
-
-                return this.Ok(new { available = false, authenticated = false, message = $"Seerr responded with HTTP {(int)response.StatusCode}." });
+                return this.Ok(new { available = false, authenticated = false, message = DescribeConnectionFailure(response) });
             }
 
             // If no API key was supplied, verify server reachability via public /api/v1/status
@@ -214,9 +203,7 @@ public class SeerrController : ControllerBase
             {
                 available = false,
                 authenticated = false,
-                message = pingResponse.IsSuccessStatusCode
-                    ? "Expected JSON from Seerr. Check the server URL and reverse proxy settings."
-                    : $"Seerr server returned HTTP {(int)pingResponse.StatusCode} ({pingResponse.ReasonPhrase}).",
+                message = DescribeConnectionFailure(pingResponse),
             });
         }
         catch (HttpRequestException ex)
@@ -281,9 +268,7 @@ public class SeerrController : ControllerBase
             {
                 reachable = false,
                 statusCode = (int)response.StatusCode,
-                message = response.IsSuccessStatusCode
-                    ? "Expected JSON from Seerr. Check the server URL and reverse proxy settings."
-                    : $"Server responded with HTTP {(int)response.StatusCode} ({response.ReasonPhrase}).",
+                message = DescribeConnectionFailure(response),
             });
         }
         catch (HttpRequestException ex)
@@ -2102,6 +2087,38 @@ public class SeerrController : ControllerBase
     private static bool IsSeerrJsonResponse(HttpResponseMessage response)
         => response.IsSuccessStatusCode
             && string.Equals(response.Content.Headers.ContentType?.MediaType, MediaTypeNames.Application.Json, StringComparison.OrdinalIgnoreCase);
+
+    private static string DescribeConnectionFailure(HttpResponseMessage response)
+    {
+        var status = (int)response.StatusCode;
+        var location = response.Headers.Location;
+        if (status is >= 300 and < 400)
+        {
+            if (location is { IsAbsoluteUri: true } && location.Host.EndsWith(".cloudflareaccess.com", StringComparison.OrdinalIgnoreCase))
+            {
+                return $"Cloudflare Access redirected the test to sign-in (HTTP {status}). Check both service token headers and the Access policy for Seerr.";
+            }
+
+            return $"HTTP {status} redirect. Enter the final Seerr URL, including the correct HTTPS scheme and base path.";
+        }
+
+        if (response.Headers.Contains("cf-mitigated"))
+        {
+            return $"Cloudflare returned a browser challenge (HTTP {status}). Check the security rules for the Seerr API.";
+        }
+
+        if (response.IsSuccessStatusCode)
+        {
+            return "Expected JSON from Seerr. Check the server URL and reverse proxy settings.";
+        }
+
+        if (response.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden)
+        {
+            return $"HTTP {status}. Check the reverse proxy credentials and access policy, and the Seerr API key if supplied.";
+        }
+
+        return $"Seerr or its reverse proxy returned HTTP {status}.";
+    }
 
     private static Task<HttpResponseMessage> SendSeerrRequestAsync(
         HttpClient client,

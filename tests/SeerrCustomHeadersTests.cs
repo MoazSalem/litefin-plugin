@@ -14,11 +14,51 @@ using System.Threading.Tasks;
 using Litefin.Plugin.Controllers;
 using Litefin.Plugin.Models;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using Xunit;
 
 public class SeerrCustomHeadersTests
 {
+    [Theory]
+    [InlineData("/api/v1/status/", true)]
+    [InlineData("https://example.cloudflareaccess.com/login", false)]
+    [InlineData("http://seerr.example.test/api/v1/status", false)]
+    [InlineData("https://seerr.example.test:8443/api/v1/status", false)]
+    public async Task PingKeepsCredentialsOnTheConfiguredOrigin(string destination, bool followsRedirect)
+    {
+        var services = new ServiceCollection();
+        new SeerrHttpClientRegistration().RegisterServices(services, null!);
+        var calls = 0;
+        services.AddHttpClient(SeerrHttpClientRegistration.ClientName)
+            .ConfigurePrimaryHttpMessageHandler(() => new TestHandler(request =>
+            {
+                Assert.NotEmpty(request.Headers.UserAgent);
+                Assert.Equal("secret", request.Headers.GetValues("CF-Access-Client-Secret").Single());
+                if (++calls == 1)
+                {
+                    var redirect = new HttpResponseMessage(HttpStatusCode.PermanentRedirect);
+                    redirect.Headers.Location = new Uri(destination, UriKind.RelativeOrAbsolute);
+                    return redirect;
+                }
+
+                Assert.Equal("https://seerr.example.test/api/v1/status/", request.RequestUri!.AbsoluteUri);
+                return JsonResponse("{}");
+            }));
+        using var provider = services.BuildServiceProvider();
+        var controller = new SeerrController(provider.GetRequiredService<IHttpClientFactory>(), NullLogger<SeerrController>.Instance);
+        var result = await controller.PingServer(
+            new SeerrServerTestRequest
+            {
+                SeerrUrl = "https://seerr.example.test",
+                SeerrCustomHeaders = [new() { Name = "CF-Access-Client-Secret", Value = "secret" }],
+            },
+            CancellationToken.None);
+
+        Assert.Equal(followsRedirect ? 2 : 1, calls);
+        Assert.Equal(followsRedirect, GetResultFlag(result, "reachable"));
+    }
+
     [Fact]
     public async Task ConnectionTestSendsProxyCredentialsAndSeerrApiKey()
     {

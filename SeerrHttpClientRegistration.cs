@@ -5,6 +5,8 @@
 namespace Litefin.Plugin;
 
 using System.Net.Http;
+using System.Threading;
+using System.Threading.Tasks;
 using MediaBrowser.Controller;
 using MediaBrowser.Controller.Plugins;
 using Microsoft.Extensions.DependencyInjection;
@@ -22,7 +24,9 @@ public sealed class SeerrHttpClientRegistration : IPluginServiceRegistrator
     /// <inheritdoc />
     public void RegisterServices(IServiceCollection serviceCollection, IServerApplicationHost applicationHost)
     {
-        serviceCollection.AddHttpClient(ClientName)
+        var version = typeof(Plugin).Assembly.GetName().Version;
+        serviceCollection.AddHttpClient(ClientName, client => client.DefaultRequestHeaders.UserAgent.ParseAdd($"Litefin/{version}"))
+            .AddHttpMessageHandler(() => new SeerrRedirectHandler())
             .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler
             {
                 // Keep proxy credentials on the explicitly configured URL.
@@ -30,5 +34,33 @@ public sealed class SeerrHttpClientRegistration : IPluginServiceRegistrator
                 UseCookies = false,
             })
             .RemoveAllLoggers();
+    }
+
+    private sealed class SeerrRedirectHandler : DelegatingHandler
+    {
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            var response = await base.SendAsync(request, cancellationToken).ConfigureAwait(false);
+
+            // Only replay reads within the original scheme, host and port.
+            for (var hop = 0; hop < 3 && request.Method == HttpMethod.Get; hop++)
+            {
+                var current = request.RequestUri!;
+                if ((int)response.StatusCode is not (301 or 302 or 303 or 307 or 308)
+                    || response.Headers.Location is not { } location
+                    || !System.Uri.TryCreate(current, location, out var target)
+                    || target.Scheme != current.Scheme || target.IdnHost != current.IdnHost || target.Port != current.Port
+                    || target.UserInfo.Length != 0 || target == current)
+                {
+                    break;
+                }
+
+                response.Dispose();
+                request.RequestUri = target;
+                response = await base.SendAsync(request, cancellationToken).ConfigureAwait(false);
+            }
+
+            return response;
+        }
     }
 }
